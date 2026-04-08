@@ -1,17 +1,20 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { supabase, Prospect, ProspectStatus, STATUS_LABELS } from '@/lib/supabase'
+import { supabase, Prospect, ProspectStatus, STATUS_COLORS, STATUS_LABELS } from '@/lib/supabase'
 
-const HOT_STAGES: ProspectStatus[] = ['replied', 'call_booked', 'closed', 'lost']
+const PIPELINE_STAGES: ProspectStatus[] = ['replied', 'call_booked', 'closed', 'lost']
 
-const STAGE_CONFIG: Record<ProspectStatus, { label: string; color: string; emoji: string }> = {
-  new: { label: 'New', color: '#64748b', emoji: '🆕' },
-  contacted: { label: 'Contacted', color: '#3b82f6', emoji: '📬' },
-  replied: { label: 'Replied', color: '#eab308', emoji: '💬' },
-  call_booked: { label: 'Call Booked', color: '#a855f7', emoji: '📞' },
-  closed: { label: 'Closed', color: '#22C55E', emoji: '✅' },
-  lost: { label: 'Lost', color: '#ef4444', emoji: '❌' },
+const STAGE_CONFIG = {
+  replied: { emoji: '💬', label: 'Replied', color: '#eab308' },
+  call_booked: { emoji: '📞', label: 'Call Booked', color: '#a855f7' },
+  closed: { emoji: '✅', label: 'Closed', color: '#22C55E' },
+  lost: { emoji: '❌', label: 'Lost', color: '#ef4444' },
+}
+
+const NEXT_STAGE: Partial<Record<ProspectStatus, ProspectStatus>> = {
+  replied: 'call_booked',
+  call_booked: 'closed',
 }
 
 export default function Pipeline() {
@@ -19,99 +22,93 @@ export default function Pipeline() {
   const [loading, setLoading] = useState(true)
   const [updating, setUpdating] = useState<string | null>(null)
 
-  async function load() {
+  const load = async () => {
     const { data } = await supabase
       .from('prospects')
       .select('*')
-      .in('status', HOT_STAGES)
+      .in('status', PIPELINE_STAGES)
       .order('updated_at', { ascending: false })
-    setProspects(data || [])
+    if (data) setProspects(data as Prospect[])
     setLoading(false)
   }
 
   useEffect(() => { load() }, [])
 
-  async function updateStatus(id: string, status: ProspectStatus) {
+  const moveStage = async (id: string, status: ProspectStatus) => {
     setUpdating(id)
-    await supabase.from('prospects').update({ status, updated_at: new Date().toISOString() }).eq('id', id)
+    await supabase.from('prospects').update({ status }).eq('id', id)
+    await load()
     setUpdating(null)
-    load()
   }
 
-  if (loading) return <div style={{ padding: 40, textAlign: 'center', color: '#64748b' }}>Loading...</div>
+  if (loading) return (
+    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: 200 }}>
+      <div style={{ color: '#22C55E', fontSize: 14 }}>Loading...</div>
+    </div>
+  )
 
   return (
-    <div style={{ padding: 16 }}>
-      <div style={{ fontSize: 12, color: '#64748b', marginBottom: 16 }}>Hot leads across all stages</div>
-      {HOT_STAGES.map(stage => {
+    <div style={{ padding: '16px' }}>
+      <div style={{ fontSize: 16, fontWeight: 700, color: '#e2e8f0', marginBottom: 16 }}>🔁 Pipeline</div>
+      {PIPELINE_STAGES.map(stage => {
+        const cfg = STAGE_CONFIG[stage as keyof typeof STAGE_CONFIG]
         const stageProspects = prospects.filter(p => p.status === stage)
-        const cfg = STAGE_CONFIG[stage]
+        const nextStage = NEXT_STAGE[stage]
         return (
           <div key={stage} style={{ marginBottom: 24 }}>
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              marginBottom: 10,
-              paddingBottom: 8,
-              borderBottom: `2px solid ${cfg.color}44`,
-            }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
               <span style={{ fontSize: 16 }}>{cfg.emoji}</span>
-              <span style={{ fontSize: 13, fontWeight: 700, color: cfg.color, textTransform: 'uppercase', letterSpacing: '0.05em' }}>{cfg.label}</span>
-              <span style={{
-                fontSize: 11,
-                padding: '1px 7px',
-                borderRadius: 10,
-                backgroundColor: cfg.color + '22',
-                color: cfg.color,
-                fontWeight: 700,
-              }}>{stageProspects.length}</span>
+              <span style={{ fontSize: 14, fontWeight: 700, color: cfg.color }}>{cfg.label}</span>
+              <span style={{ fontSize: 12, color: '#64748b' }}>({stageProspects.length})</span>
             </div>
-
             {stageProspects.length === 0 ? (
-              <div style={{ color: '#4a5568', fontSize: 12, paddingLeft: 4, paddingBottom: 4 }}>No leads in this stage</div>
-            ) : (
-              stageProspects.map(p => (
-                <div key={p.id} style={{
-                  backgroundColor: '#0d1526',
-                  borderRadius: 10,
-                  padding: '12px 14px',
-                  marginBottom: 8,
-                  border: `1px solid ${cfg.color}33`,
-                }}>
-                  <div style={{ marginBottom: 8 }}>
-                    <div style={{ fontSize: 14, fontWeight: 700, color: '#f1f5f9' }}>{p.business_name}</div>
-                    <div style={{ fontSize: 12, color: '#64748b' }}>{p.city}{p.province ? `, ${p.province}` : ''}</div>
-                    {p.notes && <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4, fontStyle: 'italic' }}>{p.notes}</div>}
+              <div style={{ fontSize: 12, color: '#334155', padding: '12px 0', textAlign: 'center', border: '1px dashed #1a2340', borderRadius: 10 }}>Empty</div>
+            ) : stageProspects.map(p => (
+              <div key={p.id} style={{ backgroundColor: '#0d1526', borderRadius: 12, padding: 14, marginBottom: 10, border: `1px solid ${cfg.color}22` }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600, color: '#e2e8f0' }}>{p.business_name}</div>
+                    <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
+                      {p.municipality || p.city}
+                      {p.google_reviews != null && <span> · ⭐ {p.google_reviews}</span>}
+                    </div>
+                    {p.assigned_salesman && (
+                      <div style={{ fontSize: 11, color: '#22C55E', marginTop: 2 }}>{p.assigned_salesman}</div>
+                    )}
                   </div>
-                  {/* Quick status update */}
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {HOT_STAGES.filter(s => s !== stage).map(s => {
-                      const c = STAGE_CONFIG[s]
-                      return (
-                        <button
-                          key={s}
-                          onClick={() => updateStatus(p.id, s)}
-                          disabled={updating === p.id}
-                          style={{
-                            padding: '4px 10px',
-                            borderRadius: 6,
-                            border: `1px solid ${c.color}44`,
-                            backgroundColor: c.color + '11',
-                            color: c.color,
-                            fontSize: 11,
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          → {c.label}
-                        </button>
-                      )
-                    })}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {nextStage && (
+                      <button
+                        onClick={() => moveStage(p.id, nextStage)}
+                        disabled={updating === p.id}
+                        style={{
+                          fontSize: 11, padding: '5px 10px', borderRadius: 8,
+                          backgroundColor: STATUS_COLORS[nextStage] + '22',
+                          border: `1px solid ${STATUS_COLORS[nextStage]}`,
+                          color: STATUS_COLORS[nextStage],
+                          cursor: 'pointer', fontWeight: 600,
+                        }}
+                      >
+                        → {STATUS_LABELS[nextStage]}
+                      </button>
+                    )}
+                    <button
+                      onClick={() => moveStage(p.id, 'lost')}
+                      disabled={updating === p.id || stage === 'lost'}
+                      style={{
+                        fontSize: 11, padding: '5px 10px', borderRadius: 8,
+                        backgroundColor: stage === 'lost' ? 'transparent' : '#ef444422',
+                        border: `1px solid ${stage === 'lost' ? '#1a2340' : '#ef4444'}`,
+                        color: stage === 'lost' ? '#334155' : '#ef4444',
+                        cursor: stage === 'lost' ? 'default' : 'pointer',
+                      }}
+                    >
+                      Lost
+                    </button>
                   </div>
                 </div>
-              ))
-            )}
+              </div>
+            ))}
           </div>
         )
       })}

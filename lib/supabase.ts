@@ -6,6 +6,12 @@ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholde
 export const supabase = createClient(supabaseUrl, supabaseAnonKey)
 
 export type ProspectStatus = 'new' | 'contacted' | 'replied' | 'call_booked' | 'closed' | 'lost'
+export type VisitStatus = 'accepted' | 'very_interested' | 'not_interested' | 'will_be_in_touch' | 'contact_future'
+
+export interface Competitor {
+  name: string
+  google_reviews: number
+}
 
 export interface Prospect {
   id: string
@@ -18,6 +24,14 @@ export interface Prospect {
   notes: string | null
   created_at: string
   updated_at: string
+  // Extended fields (requires migration)
+  google_reviews?: number | null
+  municipality?: string | null
+  assigned_salesman?: string | null
+  visit_status?: VisitStatus | null
+  visited_at?: string | null
+  visit_notes?: string | null
+  competitors?: Competitor[] | null
 }
 
 export interface Campaign {
@@ -43,12 +57,12 @@ export interface EmailLog {
 }
 
 export const STATUS_COLORS: Record<ProspectStatus, string> = {
-  new: 'bg-slate-500 text-white',
-  contacted: 'bg-blue-500 text-white',
-  replied: 'bg-yellow-500 text-black',
-  call_booked: 'bg-purple-500 text-white',
-  closed: 'bg-emerald-500 text-white',
-  lost: 'bg-red-500 text-white',
+  new: '#64748b',
+  contacted: '#3b82f6',
+  replied: '#eab308',
+  call_booked: '#a855f7',
+  closed: '#22C55E',
+  lost: '#ef4444',
 }
 
 export const STATUS_LABELS: Record<ProspectStatus, string> = {
@@ -58,4 +72,20 @@ export const STATUS_LABELS: Record<ProspectStatus, string> = {
   call_booked: 'Call Booked',
   closed: 'Closed',
   lost: 'Lost',
+}
+
+export const VISIT_STATUS_LABELS: Record<VisitStatus, string> = {
+  accepted: '✅ Accepted',
+  very_interested: '🔥 Very Interested',
+  not_interested: '⏸️ Not Interested',
+  will_be_in_touch: '🔄 Will Be In Touch',
+  contact_future: '📅 Contact Future',
+}
+
+export const VISIT_STATUS_COLORS: Record<VisitStatus, string> = {
+  accepted: '#22C55E',
+  very_interested: '#f97316',
+  not_interested: '#64748b',
+  will_be_in_touch: '#3b82f6',
+  contact_future: '#a855f7',
 }
