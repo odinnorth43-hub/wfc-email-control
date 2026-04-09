@@ -24,10 +24,15 @@ export interface Prospect {
   notes: string | null
   created_at: string
   updated_at: string
-  // Extended fields (requires migration)
+  // Extended fields
   google_reviews?: number | null
   municipality?: string | null
+  postal_code?: string | null
   assigned_salesman?: string | null
+  phone?: string | null
+  address?: string | null
+  website?: string | null
+  rating?: number | null
   visit_status?: VisitStatus | null
   visited_at?: string | null
   visit_notes?: string | null
