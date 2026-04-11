@@ -1,233 +1,210 @@
 'use client'
 
-import { useEffect, useState, useMemo } from 'react'
-import { supabase, Prospect, ProspectStatus, VisitStatus, STATUS_LABELS, STATUS_COLORS, VISIT_STATUS_LABELS, VISIT_STATUS_COLORS } from '@/lib/supabase'
+import { useEffect, useState, useCallback } from 'react'
 
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
+const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 const PAGE_SIZE = 25
 
-const VISIT_BUTTONS: { key: VisitStatus; label: string; color: string }[] = [
-  { key: 'accepted', label: '✅ Accepted', color: '#22C55E' },
-  { key: 'very_interested', label: '🔥 Very Interested', color: '#f97316' },
-  { key: 'not_interested', label: '⏸️ Not Interested', color: '#64748b' },
-  { key: 'will_be_in_touch', label: '🔄 Will Be In Touch', color: '#3b82f6' },
-  { key: 'contact_future', label: '📅 Contact Future', color: '#a855f7' },
-]
+const CA_PROVINCES = ['BC', 'AB', 'SK', 'MB', 'ON', 'QC', 'NB', 'NS', 'PE', 'NL', 'YT', 'NT', 'NU']
+const US_STATES = ['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY']
+
+interface Prospect {
+  id: string
+  business_name: string
+  email: string | null
+  city: string | null
+  province: string | null
+  country: string | null
+  phone: string | null
+  google_reviews: number | null
+  created_at: string
+}
+
+function buildUrl(search: string, province: string, country: string, page: number): string {
+  const params = new URLSearchParams()
+  params.set('select', 'id,business_name,email,city,province,country,phone,google_reviews,created_at')
+  params.set('order', 'created_at.desc')
+  params.set('limit', String(PAGE_SIZE))
+  params.set('offset', String(page * PAGE_SIZE))
+
+  if (country === 'Canada') params.set('country', 'eq.Canada')
+  else if (country === 'USA') params.set('country', 'eq.USA')
+
+  if (province) params.set('province', `eq.${province}`)
+
+  if (search.trim()) {
+    // Use ilike for search across fields - OR filter via PostgREST syntax
+    const q = search.trim()
+    return `${SUPABASE_URL}/rest/v1/prospects?select=id,business_name,email,city,province,country,phone,google_reviews,created_at&order=created_at.desc&limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}` +
+      (country === 'Canada' ? '&country=eq.Canada' : country === 'USA' ? '&country=eq.USA' : '') +
+      (province ? `&province=eq.${encodeURIComponent(province)}` : '') +
+      `&or=(business_name.ilike.*${encodeURIComponent(q)}*,city.ilike.*${encodeURIComponent(q)}*,email.ilike.*${encodeURIComponent(q)},phone.ilike.*${encodeURIComponent(q)}*)`
+  }
+
+  return `${SUPABASE_URL}/rest/v1/prospects?${params.toString()}`
+}
+
+function buildCountUrl(search: string, province: string, country: string): string {
+  const base = buildUrl(search, province, country, 0)
+  // Replace limit/offset for count query
+  return base.replace(/&limit=\d+&offset=\d+/, '').replace(/\?limit=\d+&offset=\d+&?/, '?')
+}
 
 export default function Prospects() {
   const [prospects, setProspects] = useState<Prospect[]>([])
+  const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [page, setPage] = useState(0)
   const [search, setSearch] = useState('')
-  const [filterStatus, setFilterStatus] = useState('all')
-  const [filterPostal, setFilterPostal] = useState('all')
-  const [expandedId, setExpandedId] = useState<string | null>(null)
-  const [editNotes, setEditNotes] = useState<Record<string, string>>({})
-  const [updating, setUpdating] = useState<string | null>(null)
+  const [searchInput, setSearchInput] = useState('')
+  const [province, setProvince] = useState('')
+  const [country, setCountry] = useState('All')
 
-  const load = async () => {
-    const { data } = await supabase.from('prospects').select('*').order('city').order('postal_code').order('business_name')
-    if (data) setProspects(data as Prospect[])
-    setLoading(false)
+  const headers = {
+    apikey: SUPABASE_KEY,
+    Authorization: `Bearer ${SUPABASE_KEY}`,
   }
 
-  useEffect(() => { load() }, [])
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const dataUrl = buildUrl(search, province, country, page)
+      const countUrl = buildCountUrl(search, province, country)
 
-  const postalCodes = useMemo(() => {
-    const s = new Set(prospects.map(p => p.postal_code).filter(Boolean))
-    return Array.from(s).sort() as string[]
-  }, [prospects])
+      const [dataRes, countRes] = await Promise.all([
+        fetch(dataUrl, { headers }),
+        fetch(countUrl, {
+          headers: { ...headers, Prefer: 'count=exact', Range: '0-0' },
+        }),
+      ])
 
-  const filtered = useMemo(() => {
-    return prospects.filter(p => {
-      const q = search.toLowerCase()
-      if (q && !p.business_name.toLowerCase().includes(q) &&
-          !(p.email || '').toLowerCase().includes(q) &&
-          !(p.city || '').toLowerCase().includes(q) &&
-          !(p.postal_code || '').toLowerCase().includes(q) &&
-          !(p.phone || '').toLowerCase().includes(q)) return false
-      if (filterStatus !== 'all' && p.status !== filterStatus) return false
-      if (filterPostal !== 'all' && p.postal_code !== filterPostal) return false
-      return true
-    })
-  }, [prospects, search, filterStatus, filterPostal])
+      if (!dataRes.ok) throw new Error(`HTTP ${dataRes.status}: ${await dataRes.text()}`)
 
-  const paginated = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
-  const totalPages = Math.ceil(filtered.length / PAGE_SIZE)
+      const data = await dataRes.json()
+      const range = countRes.headers.get('content-range')
+      const totalCount = range ? parseInt(range.split('/')[1], 10) || 0 : data.length
 
-  const updateStatus = async (id: string, status: ProspectStatus) => {
-    setUpdating(id)
-    await supabase.from('prospects').update({ status }).eq('id', id)
-    setProspects(prev => prev.map(p => p.id === id ? { ...p, status } : p))
-    setUpdating(null)
-  }
+      setProspects(data)
+      setTotal(totalCount)
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e)
+      console.error('Prospects load error:', msg)
+      setError(msg)
+    } finally {
+      setLoading(false)
+    }
+  }, [search, province, country, page])
 
-  const updateVisitStatus = async (id: string, visit_status: VisitStatus) => {
-    setUpdating(id)
-    await supabase.from('prospects').update({ visit_status, visited_at: new Date().toISOString() }).eq('id', id)
-    setProspects(prev => prev.map(p => p.id === id ? { ...p, visit_status } : p))
-    setUpdating(null)
-  }
+  useEffect(() => { load() }, [load])
 
-  const saveNotes = async (id: string) => {
-    setUpdating(id)
-    await supabase.from('prospects').update({ visit_notes: editNotes[id] }).eq('id', id)
-    setProspects(prev => prev.map(p => p.id === id ? { ...p, visit_notes: editNotes[id] } : p))
-    setUpdating(null)
-  }
+  const totalPages = Math.ceil(total / PAGE_SIZE)
 
-  const input = (extra = {}) => ({
+  const inputStyle = {
     backgroundColor: '#0d1526', border: '1px solid #1a2340', color: '#e2e8f0',
     borderRadius: 8, padding: '9px 12px', fontSize: 13, width: '100%',
-    boxSizing: 'border-box' as const, ...extra
-  })
-
-  const select = { ...input(), color: '#94a3b8', cursor: 'pointer' }
-
-  if (loading) return <div style={{ display: 'flex', justifyContent: 'center', padding: 40 }}><div style={{ color: '#22C55E' }}>Loading...</div></div>
+    boxSizing: 'border-box' as const,
+  }
+  const selectStyle = { ...inputStyle, color: '#94a3b8', cursor: 'pointer' }
 
   return (
     <div style={{ padding: 16 }}>
-
       {/* Search */}
-      <input type="text" placeholder="Search name, phone, postal code..." value={search}
-        onChange={e => { setSearch(e.target.value); setPage(0) }} style={input({ marginBottom: 10 })} />
+      <form onSubmit={e => { e.preventDefault(); setSearch(searchInput); setPage(0) }} style={{ marginBottom: 10 }}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            type="text"
+            placeholder="Search name, city, email..."
+            value={searchInput}
+            onChange={e => setSearchInput(e.target.value)}
+            style={{ ...inputStyle, flex: 1 }}
+          />
+          <button type="submit" style={{
+            backgroundColor: '#22C55E', color: '#000', border: 'none',
+            borderRadius: 8, padding: '0 14px', fontWeight: 700, cursor: 'pointer', fontSize: 13,
+          }}>Go</button>
+        </div>
+      </form>
 
       {/* Filters */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 12 }}>
-        <select value={filterStatus} onChange={e => { setFilterStatus(e.target.value); setPage(0) }} style={select}>
-          <option value="all">All Statuses</option>
-          {(['new','contacted','replied','call_booked','closed','lost'] as ProspectStatus[]).map(s =>
-            <option key={s} value={s}>{STATUS_LABELS[s]}</option>
-          )}
+        <select value={country} onChange={e => { setCountry(e.target.value); setProvince(''); setPage(0) }} style={selectStyle}>
+          <option value="All">All Countries</option>
+          <option value="Canada">🍁 Canada</option>
+          <option value="USA">🇺🇸 USA</option>
         </select>
-        <select value={filterPostal} onChange={e => { setFilterPostal(e.target.value); setPage(0) }} style={select}>
-          <option value="all">All Postal Codes</option>
-          {postalCodes.map(pc => <option key={pc} value={pc}>{pc}</option>)}
+        <select value={province} onChange={e => { setProvince(e.target.value); setPage(0) }} style={selectStyle}>
+          <option value="">All Provinces</option>
+          {country !== 'USA' && CA_PROVINCES.map(p => <option key={p} value={p}>{p}</option>)}
+          {country !== 'Canada' && US_STATES.map(s => <option key={s} value={s}>{s}</option>)}
         </select>
       </div>
 
+      {/* Count */}
       <div style={{ fontSize: 12, color: '#64748b', marginBottom: 12 }}>
-        {filtered.length} restaurants{filterPostal !== 'all' ? ` in ${filterPostal}` : ''}
+        {loading ? 'Loading...' : `${total.toLocaleString()} prospects`}
+        {search && ` matching "${search}"`}
+        {province && ` in ${province}`}
       </div>
+
+      {/* Error */}
+      {error && (
+        <div style={{ backgroundColor: '#1a0a0a', border: '1px solid #ef4444', borderRadius: 10, padding: 14, marginBottom: 12 }}>
+          <div style={{ color: '#ef4444', fontWeight: 700, fontSize: 13 }}>Failed to load</div>
+          <div style={{ color: '#94a3b8', fontSize: 12, marginTop: 4 }}>{error}</div>
+          <button onClick={load} style={{ marginTop: 8, fontSize: 12, padding: '5px 12px', borderRadius: 6, backgroundColor: '#22C55E', color: '#000', border: 'none', cursor: 'pointer', fontWeight: 700 }}>Retry</button>
+        </div>
+      )}
+
+      {/* Loading skeleton */}
+      {loading && (
+        <div style={{ display: 'flex', justifyContent: 'center', padding: 40 }}>
+          <div style={{ color: '#22C55E', fontSize: 14 }}>Loading...</div>
+        </div>
+      )}
 
       {/* Cards */}
-      {paginated.map(p => {
-        const isExpanded = expandedId === p.id
-        const competitor = (p.competitors || [])[0]
-        const gap = competitor ? (p.google_reviews || 0) - competitor.google_reviews : null
-
-        return (
-          <div key={p.id} style={{ backgroundColor: '#0d1526', borderRadius: 12, marginBottom: 10, border: '1px solid #1a2340', overflow: 'hidden' }}>
-
-            {/* Main card — always visible */}
-            <div onClick={() => setExpandedId(isExpanded ? null : p.id)} style={{ padding: '12px 14px', cursor: 'pointer' }}>
-
-              {/* Top row: name + status */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                <div style={{ fontSize: 14, fontWeight: 700, color: '#e2e8f0', flex: 1 }}>{p.business_name}</div>
-                <span style={{
-                  fontSize: 10, padding: '2px 8px', borderRadius: 20, fontWeight: 600, whiteSpace: 'nowrap',
-                  backgroundColor: `${STATUS_COLORS[p.status]}22`, color: STATUS_COLORS[p.status]
-                }}>{STATUS_LABELS[p.status]}</span>
-              </div>
-
-              {/* Address */}
-              {p.address && (
-                <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>📍 {p.address}</div>
-              )}
-
-              {/* Phone + Email row */}
-              <div style={{ display: 'flex', gap: 16, marginTop: 5, flexWrap: 'wrap' }}>
-                {p.phone && <div style={{ fontSize: 12, color: '#94a3b8' }}>📞 {p.phone}</div>}
-                {p.email && <div style={{ fontSize: 12, color: '#94a3b8' }}>✉️ {p.email}</div>}
-                {!p.email && <div style={{ fontSize: 12, color: '#334155' }}>✉️ No email</div>}
-              </div>
-
-              {/* Postal code + reviews row */}
-              <div style={{ display: 'flex', gap: 12, marginTop: 5, flexWrap: 'wrap', alignItems: 'center' }}>
-                {p.postal_code && (
-                  <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 6, backgroundColor: '#1a2340', color: '#64748b', fontWeight: 600 }}>
-                    {p.postal_code}
-                  </span>
-                )}
-                {p.google_reviews != null && p.google_reviews > 0 && (
-                  <span style={{ fontSize: 11, color: '#64748b' }}>⭐ {p.google_reviews} reviews</span>
-                )}
-                {gap !== null && gap < 0 && (
-                  <span style={{ fontSize: 11, color: '#ef4444' }}>↓ {Math.abs(gap)} behind {competitor?.name}</span>
-                )}
-                {p.visit_status && (
-                  <span style={{
-                    fontSize: 10, padding: '2px 8px', borderRadius: 20, fontWeight: 600,
-                    backgroundColor: '#1a2340', color: '#94a3b8'
-                  }}>{VISIT_STATUS_LABELS[p.visit_status]}</span>
-                )}
-              </div>
-            </div>
-
-            {/* Expanded section */}
-            {isExpanded && (
-              <div style={{ padding: '0 14px 14px', borderTop: '1px solid #1a2340' }}>
-
-                {/* Website */}
-                {p.website && (
-                  <div style={{ paddingTop: 10, marginBottom: 10 }}>
-                    <a href={p.website} target="_blank" rel="noreferrer" style={{ fontSize: 12, color: '#3b82f6' }}>🌐 {p.website}</a>
-                  </div>
-                )}
-
-                {/* Update email pipeline status */}
-                <div style={{ marginBottom: 12, paddingTop: p.website ? 0 : 10 }}>
-                  <div style={{ fontSize: 11, color: '#64748b', marginBottom: 6 }}>Email Status</div>
-                  <select value={p.status} onChange={e => updateStatus(p.id, e.target.value as ProspectStatus)}
-                    disabled={updating === p.id} style={{ ...select, width: 'auto', fontSize: 12 }}>
-                    {(['new','contacted','replied','call_booked','closed','lost'] as ProspectStatus[]).map(s =>
-                      <option key={s} value={s}>{STATUS_LABELS[s]}</option>
-                    )}
-                  </select>
-                </div>
-
-                {/* Visit outcome */}
-                <div style={{ marginBottom: 12 }}>
-                  <div style={{ fontSize: 11, color: '#64748b', marginBottom: 8 }}>Visit Outcome</div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {VISIT_BUTTONS.map(({ key, label, color }) => (
-                      <button key={key} onClick={() => updateVisitStatus(p.id, key)} disabled={updating === p.id} style={{
-                        fontSize: 11, padding: '5px 10px', borderRadius: 20, cursor: 'pointer',
-                        border: `1px solid ${p.visit_status === key ? color : '#1a2340'}`,
-                        backgroundColor: p.visit_status === key ? `${color}22` : 'transparent',
-                        color: p.visit_status === key ? color : '#64748b',
-                      }}>{label}</button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Notes */}
-                <div>
-                  <div style={{ fontSize: 11, color: '#64748b', marginBottom: 6 }}>Notes</div>
-                  <textarea value={editNotes[p.id] ?? (p.visit_notes || '')}
-                    onChange={e => setEditNotes(n => ({ ...n, [p.id]: e.target.value }))}
-                    placeholder="Add notes..." rows={3}
-                    style={{ width: '100%', backgroundColor: '#131d35', border: '1px solid #1a2340', color: '#e2e8f0', borderRadius: 8, padding: '8px 10px', fontSize: 12, resize: 'vertical', boxSizing: 'border-box' }} />
-                  <button onClick={() => saveNotes(p.id)} disabled={updating === p.id} style={{
-                    marginTop: 6, fontSize: 12, padding: '6px 16px', borderRadius: 8,
-                    backgroundColor: '#22C55E', color: '#000', border: 'none', cursor: 'pointer', fontWeight: 700
-                  }}>Save</button>
-                </div>
-              </div>
+      {!loading && !error && prospects.map(p => (
+        <div key={p.id} style={{ backgroundColor: '#0d1526', borderRadius: 12, marginBottom: 10, padding: '12px 14px', border: '1px solid #1a2340' }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: '#e2e8f0', marginBottom: 4 }}>{p.business_name}</div>
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 4 }}>
+            {p.city && <span style={{ fontSize: 12, color: '#94a3b8' }}>📍 {p.city}{p.province ? `, ${p.province}` : ''}</span>}
+            {p.phone && <span style={{ fontSize: 12, color: '#94a3b8' }}>📞 {p.phone}</span>}
+          </div>
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+            {p.email
+              ? <span style={{ fontSize: 12, color: '#22C55E' }}>✉️ {p.email}</span>
+              : <span style={{ fontSize: 12, color: '#334155' }}>✉️ No email</span>
+            }
+            {p.google_reviews != null && p.google_reviews > 0 && (
+              <span style={{ fontSize: 12, color: '#64748b' }}>⭐ {p.google_reviews} reviews</span>
             )}
           </div>
-        )
-      })}
+        </div>
+      ))}
+
+      {!loading && !error && prospects.length === 0 && (
+        <div style={{ textAlign: 'center', color: '#475569', padding: '40px 0', fontSize: 14 }}>
+          No results found
+        </div>
+      )}
 
       {/* Pagination */}
       {totalPages > 1 && (
         <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 12, marginTop: 16 }}>
-          <button onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0}
-            style={{ background: 'none', border: '1px solid #1a2340', color: '#94a3b8', borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontSize: 14 }}>←</button>
-          <span style={{ fontSize: 13, color: '#94a3b8' }}>{page + 1} / {totalPages}</span>
-          <button onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))} disabled={page === totalPages - 1}
-            style={{ background: 'none', border: '1px solid #1a2340', color: '#94a3b8', borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontSize: 14 }}>→</button>
+          <button
+            onClick={() => setPage(p => Math.max(0, p - 1))}
+            disabled={page === 0 || loading}
+            style={{ background: 'none', border: '1px solid #1a2340', color: page === 0 ? '#334155' : '#94a3b8', borderRadius: 8, padding: '6px 14px', cursor: page === 0 ? 'default' : 'pointer', fontSize: 14 }}
+          >← Prev</button>
+          <span style={{ fontSize: 13, color: '#94a3b8' }}>Page {page + 1} of {totalPages}</span>
+          <button
+            onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
+            disabled={page >= totalPages - 1 || loading}
+            style={{ background: 'none', border: '1px solid #1a2340', color: page >= totalPages - 1 ? '#334155' : '#94a3b8', borderRadius: 8, padding: '6px 14px', cursor: page >= totalPages - 1 ? 'default' : 'pointer', fontSize: 14 }}
+          >Next →</button>
         </div>
       )}
     </div>

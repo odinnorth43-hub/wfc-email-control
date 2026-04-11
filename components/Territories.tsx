@@ -1,170 +1,120 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { supabase, Prospect, VisitStatus, VISIT_STATUS_LABELS, VISIT_STATUS_COLORS } from '@/lib/supabase'
 
-interface TerritoryGroup {
-  municipality: string
-  salesman: string | null
-  prospects: Prospect[]
-  visited: number
-  outcomes: Record<string, number>
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
+const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+
+const CA_PROVINCES = ['BC', 'AB', 'SK', 'MB', 'ON', 'QC', 'NB', 'NS', 'PE', 'NL', 'YT', 'NT', 'NU']
+const US_STATES = ['CA', 'TX', 'FL', 'NY', 'IL', 'PA', 'OH', 'GA', 'NC', 'MI', 'NJ', 'VA', 'WA', 'AZ', 'MA', 'TN', 'IN', 'MO', 'MD', 'WI', 'CO', 'MN', 'SC', 'AL', 'LA', 'KY', 'OR', 'OK', 'CT', 'UT', 'IA', 'NV', 'AR', 'MS', 'KS', 'NE', 'NM', 'ID', 'WV', 'HI', 'NH', 'ME', 'MT', 'RI', 'DE', 'SD', 'ND', 'AK', 'VT', 'WY']
+
+interface TerritoryRow {
+  province: string
+  country: string
+  total: number
+  withEmail: number
 }
 
-function LoadingState() {
-  return (
-    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: 200 }}>
-      <div style={{ color: '#22C55E', fontSize: 14 }}>Loading...</div>
-    </div>
-  )
+async function countForProvince(province: string, withEmailOnly: boolean): Promise<number> {
+  const emailFilter = withEmailOnly ? '&email=neq.' : ''
+  const url = `${SUPABASE_URL}/rest/v1/prospects?select=id&province=eq.${encodeURIComponent(province)}${emailFilter}`
+  const res = await fetch(url, {
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      Prefer: 'count=exact',
+      Range: '0-0',
+    },
+  })
+  const range = res.headers.get('content-range')
+  return range ? parseInt(range.split('/')[1], 10) || 0 : 0
 }
 
 export default function Territories() {
-  const [territories, setTerritories] = useState<TerritoryGroup[]>([])
+  const [rows, setRows] = useState<TerritoryRow[]>([])
   const [loading, setLoading] = useState(true)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [updating, setUpdating] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [tab, setTab] = useState<'Canada' | 'USA'>('Canada')
 
-  const load = async () => {
-    const { data } = await supabase.from('prospects').select('*').order('municipality')
-    if (data) {
-      const map: Record<string, TerritoryGroup> = {}
-      data.forEach((p: Prospect) => {
-        const muni = p.municipality || p.city || 'Unknown'
-        if (!map[muni]) {
-          map[muni] = { municipality: muni, salesman: p.assigned_salesman || null, prospects: [], visited: 0, outcomes: {} }
-        }
-        map[muni].prospects.push(p)
-        if (p.visit_status) {
-          map[muni].visited++
-          map[muni].outcomes[p.visit_status] = (map[muni].outcomes[p.visit_status] || 0) + 1
-        }
-      })
-      setTerritories(Object.values(map).sort((a, b) => b.prospects.length - a.prospects.length))
+  useEffect(() => {
+    async function load() {
+      setLoading(true)
+      setError(null)
+      try {
+        const provinces = tab === 'Canada' ? CA_PROVINCES : US_STATES
+        // Batch requests: do total + email counts in parallel
+        const results = await Promise.all(
+          provinces.map(async (prov) => {
+            const [total, withEmail] = await Promise.all([
+              countForProvince(prov, false),
+              countForProvince(prov, true),
+            ])
+            return { province: prov, country: tab, total, withEmail }
+          })
+        )
+        // Filter out zeros and sort by total desc
+        setRows(results.filter(r => r.total > 0).sort((a, b) => b.total - a.total))
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e)
+        console.error('Territories load error:', msg)
+        setError(msg)
+      } finally {
+        setLoading(false)
+      }
     }
-    setLoading(false)
-  }
-
-  useEffect(() => { load() }, [])
-
-  const setVisitStatus = async (prospect: Prospect, status: VisitStatus) => {
-    setUpdating(prospect.id)
-    await supabase.from('prospects').update({ visit_status: status, visited_at: new Date().toISOString() }).eq('id', prospect.id)
-    await load()
-    setUpdating(null)
-  }
-
-  if (loading) return <LoadingState />
-
-  if (selected) {
-    const territory = territories.find(t => t.municipality === selected)
-    if (!territory) return null
-    return (
-      <div style={{ padding: '16px' }}>
-        <button onClick={() => setSelected(null)} style={{ background: 'none', border: 'none', color: '#22C55E', fontSize: 14, cursor: 'pointer', marginBottom: 16, padding: 0 }}>
-          ← Back to Territories
-        </button>
-        <div style={{ fontSize: 18, fontWeight: 700, color: '#e2e8f0', marginBottom: 4 }}>{territory.municipality}</div>
-        {territory.salesman && (
-          <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 16 }}>Assigned to: <span style={{ color: '#22C55E' }}>{territory.salesman}</span></div>
-        )}
-        {territory.prospects.map(p => (
-          <div key={p.id} style={{ backgroundColor: '#0d1526', borderRadius: 12, padding: 14, marginBottom: 12, border: '1px solid #1a2340' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
-              <div>
-                <div style={{ fontSize: 14, fontWeight: 600, color: '#e2e8f0' }}>{p.business_name}</div>
-                {p.google_reviews != null && (
-                  <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>⭐ {p.google_reviews} Google reviews</div>
-                )}
-              </div>
-              {p.visit_status && (
-                <span style={{ fontSize: 10, padding: '3px 8px', borderRadius: 20, backgroundColor: `${VISIT_STATUS_COLORS[p.visit_status]}22`, color: VISIT_STATUS_COLORS[p.visit_status], fontWeight: 600 }}>
-                  {VISIT_STATUS_LABELS[p.visit_status]}
-                </span>
-              )}
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {(['accepted', 'very_interested', 'not_interested', 'will_be_in_touch', 'contact_future'] as VisitStatus[]).map(vs => (
-                <button key={vs} onClick={() => setVisitStatus(p, vs)} disabled={updating === p.id} style={{
-                  fontSize: 11,
-                  padding: '4px 10px',
-                  borderRadius: 20,
-                  border: `1px solid ${p.visit_status === vs ? VISIT_STATUS_COLORS[vs] : '#1a2340'}`,
-                  backgroundColor: p.visit_status === vs ? `${VISIT_STATUS_COLORS[vs]}22` : 'transparent',
-                  color: p.visit_status === vs ? VISIT_STATUS_COLORS[vs] : '#64748b',
-                  cursor: 'pointer',
-                  transition: 'all 0.2s',
-                }}>
-                  {VISIT_STATUS_LABELS[vs]}
-                </button>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-    )
-  }
+    load()
+  }, [tab])
 
   return (
-    <div style={{ padding: '16px' }}>
-      <div style={{ fontSize: 16, fontWeight: 700, color: '#e2e8f0', marginBottom: 16 }}>🗺️ Territories</div>
-      {territories.length === 0 && (
-        <div style={{ textAlign: 'center', color: '#475569', padding: '40px 0', fontSize: 14 }}>
-          No territory data yet.<br />
-          <span style={{ fontSize: 12, color: '#334155' }}>Run the DB migration to enable this feature.</span>
+    <div style={{ padding: 16 }}>
+      {/* Tab selector */}
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+        {(['Canada', 'USA'] as const).map(t => (
+          <button key={t} onClick={() => setTab(t)} style={{
+            flex: 1, padding: '8px 0', borderRadius: 8, border: 'none', cursor: 'pointer', fontWeight: 700, fontSize: 13,
+            backgroundColor: tab === t ? '#22C55E' : '#0d1526',
+            color: tab === t ? '#000' : '#64748b',
+          }}>{t === 'Canada' ? '🍁 Canada' : '🇺🇸 USA'}</button>
+        ))}
+      </div>
+
+      {loading && (
+        <div style={{ display: 'flex', justifyContent: 'center', padding: 40 }}>
+          <div style={{ color: '#22C55E', fontSize: 14 }}>Loading territories...</div>
         </div>
       )}
-      {territories.map(t => {
-        const pct = t.prospects.length > 0 ? Math.round((t.visited / t.prospects.length) * 100) : 0
+
+      {error && (
+        <div style={{ backgroundColor: '#1a0a0a', border: '1px solid #ef4444', borderRadius: 10, padding: 14 }}>
+          <div style={{ color: '#ef4444', fontWeight: 700 }}>Failed to load</div>
+          <div style={{ color: '#94a3b8', fontSize: 12, marginTop: 4 }}>{error}</div>
+        </div>
+      )}
+
+      {!loading && !error && rows.length === 0 && (
+        <div style={{ textAlign: 'center', color: '#475569', padding: '40px 0', fontSize: 14 }}>
+          No data found for {tab}
+        </div>
+      )}
+
+      {!loading && !error && rows.map(row => {
+        const emailPct = row.total > 0 ? Math.round((row.withEmail / row.total) * 100) : 0
         return (
-          <div key={t.municipality} onClick={() => setSelected(t.municipality)} style={{
-            backgroundColor: '#0d1526',
-            borderRadius: 12,
-            padding: 16,
-            marginBottom: 12,
-            border: '1px solid #1a2340',
-            cursor: 'pointer',
-          }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10 }}>
-              <div>
-                <div style={{ fontSize: 15, fontWeight: 700, color: '#e2e8f0' }}>{t.municipality}</div>
-                {t.salesman && <div style={{ fontSize: 12, color: '#22C55E', marginTop: 2 }}>{t.salesman}</div>}
-              </div>
+          <div key={row.province} style={{ backgroundColor: '#0d1526', borderRadius: 12, padding: 14, marginBottom: 10, border: '1px solid #1a2340' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <div style={{ fontSize: 16, fontWeight: 700, color: '#e2e8f0' }}>{row.province}</div>
               <div style={{ textAlign: 'right' }}>
-                <div style={{ fontSize: 18, fontWeight: 800, color: '#3b82f6' }}>{t.prospects.length}</div>
-                <div style={{ fontSize: 10, color: '#64748b' }}>restaurants</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: '#3b82f6' }}>{row.total.toLocaleString()}</div>
+                <div style={{ fontSize: 10, color: '#64748b' }}>prospects</div>
               </div>
             </div>
-
-            {/* Visited progress */}
-            <div style={{ marginBottom: 8 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                <span style={{ fontSize: 11, color: '#94a3b8' }}>Visited</span>
-                <span style={{ fontSize: 11, color: '#22C55E', fontWeight: 600 }}>{t.visited} / {t.prospects.length}</span>
-              </div>
-              <div style={{ height: 5, backgroundColor: '#1a2340', borderRadius: 3, overflow: 'hidden' }}>
-                <div style={{ height: '100%', width: `${pct}%`, backgroundColor: '#22C55E', borderRadius: 3 }} />
-              </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+              <span style={{ fontSize: 12, color: '#94a3b8' }}>✉️ With email</span>
+              <span style={{ fontSize: 12, color: '#22C55E', fontWeight: 600 }}>{row.withEmail.toLocaleString()} ({emailPct}%)</span>
             </div>
-
-            {/* Outcome breakdown */}
-            {Object.keys(t.outcomes).length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 8 }}>
-                {Object.entries(t.outcomes).map(([vs, count]) => (
-                  <span key={vs} style={{
-                    fontSize: 10,
-                    padding: '2px 8px',
-                    borderRadius: 20,
-                    backgroundColor: `${VISIT_STATUS_COLORS[vs as VisitStatus]}22`,
-                    color: VISIT_STATUS_COLORS[vs as VisitStatus],
-                  }}>
-                    {VISIT_STATUS_LABELS[vs as VisitStatus]} ×{count}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            <div style={{ fontSize: 11, color: '#334155', marginTop: 8, textAlign: 'right' }}>Tap to drill down →</div>
+            <div style={{ height: 5, backgroundColor: '#1a2340', borderRadius: 3, overflow: 'hidden' }}>
+              <div style={{ height: '100%', width: `${emailPct}%`, backgroundColor: '#22C55E', borderRadius: 3 }} />
+            </div>
           </div>
         )
       })}
